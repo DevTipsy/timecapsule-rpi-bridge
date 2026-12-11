@@ -1,0 +1,115 @@
+--- lib/dsi.c.orig
++++ lib/dsi.c
+@@ -60,6 +60,12 @@
+ int dsi_getstatus(struct afp_server * server)
+ {
+ #define GETSTATUS_BUF_SIZE 1024
++
++/* Largest non-read DSI reply we accept in incoming_buffer. afp asks for
++   enumerate replies of up to 5280 bytes while the buffer starts at 4096,
++   so the buffer grows on demand; anything above this is a desynced stream
++   (garbage length) and we drop the connection instead of trusting it. */
++#define DSI_MAX_INCOMING_REPLY (1024*1024)
+ 	struct dsi_header  header;
+ 	struct afp_rx_buffer rx;
+ 	int ret;
+@@ -766,7 +772,35 @@
+ 			(ntohl(header->length)==0))) 
+ 				goto process_packet;
+ 
+-		amount_to_read=min(ntohl(header->length),server->bufsize);
++		{
++			/* Read only what is left of THIS packet: reading
++			   ntohl(header->length) bytes again after a partial read
++			   ran past the packet into the next reply (stream
++			   desync, "I have no idea what this is a reply to") and
++			   past the end of incoming_buffer (heap corruption). */
++			unsigned int total=ntohl(header->length)+sizeof(*header);
++
++			if (total>DSI_MAX_INCOMING_REPLY) {
++				log_for_client(NULL,AFPFSD,LOG_ERR,
++					"DSI reply too large (%u bytes, id %d), dropping connection\n",
++					total,ntohs(header->requestid));
++				server->data_read=0;
++				return -1;
++			}
++			if (total>(unsigned int) server->bufsize) {
++				char * newbuf=realloc(server->incoming_buffer,total);
++				if (newbuf==NULL) {
++					log_for_client(NULL,AFPFSD,LOG_ERR,
++						"Problem allocating memory for dsi_recv of size %u",total);
++					server->data_read=0;
++					return -1;
++				}
++				server->incoming_buffer=newbuf;
++				server->bufsize=total;
++				header=(void *) server->incoming_buffer;
++			}
++			amount_to_read=total-server->data_read;
++		}
+ 		#ifdef DEBUG_DSI
+ 		printf("<<< read() of rest of AFP, %d bytes\n",amount_to_read);
+ 		#endif
+@@ -816,10 +850,13 @@
+ 	case DSI_DSIAttention:
+ 		{
+ 			pthread_t thread;
++			unsigned int len=server->data_read;
++			if (len>server->attention_quantum)
++				len=server->attention_quantum;
+ 			memcpy( server->attention_buffer,
+ 				server->incoming_buffer,
+-				server->data_read);
+-			server->attention_len=server->data_read;
++				len);
++			server->attention_len=len;
+ 			pthread_create(&thread,NULL,
+ 				dsi_incoming_attention,server);
+ 		}
+@@ -834,34 +871,19 @@
+ 	if  (server->data_read==ntohl(header->length)+sizeof(*header)) {
+ 		/* The most common case */
+ 		server->data_read=0;
+-	} else {
+-		unsigned int size_to_copy=
+-			server->data_read-
+-			(ntohl(header->length)+sizeof(*header));
+-		char * tmpbuf;
++	} else if (server->data_read>ntohl(header->length)+sizeof(*header)) {
++		/* Bytes of the next packet follow this one: keep them at the
++		   start of the buffer. The old code copied from the wrong
++		   offset (missing the header size) and kept the wrong count. */
++		unsigned int packet_len=ntohl(header->length)+sizeof(*header);
++		unsigned int size_to_copy=server->data_read-packet_len;
+ 
+-		if (size_to_copy<ntohl(header->length)) {
+-			/* This could be replaced with memmove, as it handles
+-			 * overlaps */
+-			memcpy( server->incoming_buffer,
+-				server->incoming_buffer+ntohl(header->length),
+-				size_to_copy);
+-		} else {
+-			/* This is more complicated, we need an tmp buf */
+-			if ((tmpbuf=malloc(size_to_copy))==NULL) {
+-				log_for_client(NULL,AFPFSD,LOG_ERR,
+-					"Problem allocating memory for dsi_recv of size %d",size_to_copy);
+-				goto error;
+-			}
+-
+-			memcpy(tmpbuf,
+-				server->incoming_buffer+ntohl(header->length),
+-				size_to_copy);
+-
+-			memcpy(server->incoming_buffer,tmpbuf,size_to_copy);
+-			free(tmpbuf);
+-		}
+-		server->data_read-=size_to_copy;
++		memmove(server->incoming_buffer,
++			server->incoming_buffer+packet_len,
++			size_to_copy);
++		server->data_read=size_to_copy;
++	} else {
++		server->data_read=0;
+ 	}
+ 			
+ out:

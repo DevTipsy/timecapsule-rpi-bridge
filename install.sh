@@ -219,13 +219,21 @@ if crontab -l 2>/dev/null | grep -q timecapsule || [ -e /etc/cron.d/timecapsule 
 fi
 
 # ---------------------------------------------------------------- afpfs-ng
-if command -v afp_client >/dev/null && command -v afpfsd >/dev/null && ldd "$(command -v afpfsd)" 2>/dev/null | grep -q libgcrypt; then
-    ok "afpfs-ng (avec DHX2) déjà installé, compilation ignorée / already installed, skipping build"
+# Le correctif de dsi_recv (débordement du tampon de réception, voir
+# configs/afpfs-ng-04-fix-dsi-recv-overflow.patch) laisse cette chaîne dans libafpclient.
+afpfs_has_dsi_fix() {
+    local lib
+    lib="$(ldd "$(command -v afpfsd)" 2>/dev/null | awk '/libafpclient/ {print $3}')"
+    [ -n "$lib" ] && grep -aq "DSI reply too large" "$lib"
+}
+if command -v afp_client >/dev/null && command -v afpfsd >/dev/null && ldd "$(command -v afpfsd)" 2>/dev/null | grep -q libgcrypt && afpfs_has_dsi_fix; then
+    ok "afpfs-ng (avec DHX2 et correctif dsi_recv) déjà installé, compilation ignorée / already installed, skipping build"
 else
     info "Compilation d'afpfs-ng via Docker (10 à 30 min sur un Pi, patience)..."
     rm -rf "$BUILD_DIR"
     git clone --depth 1 https://github.com/rc2dev/afpfs-ng-deb.git "$BUILD_DIR"
     cp "$REPO_DIR/configs/Dockerfile" "$BUILD_DIR/docker/Dockerfile"
+    cp "$REPO_DIR/configs/afpfs-ng-04-fix-dsi-recv-overflow.patch" "$BUILD_DIR/patches/04-fix-dsi-recv-overflow.patch"
 
     # Patch allow_other : insère 2 lignes sed à la fin de apply_patches()
     awk '
@@ -247,6 +255,7 @@ else
     [ -n "$DEB" ] || die "Le paquet .deb n'a pas été généré / .deb not produced"
     apt-get install -y "$DEB"
 
+    afpfs_has_dsi_fix || die "Le correctif dsi_recv n'a pas été appliqué (patch amont modifié ?) / dsi_recv fix missing"
     ldd "$(command -v afpfsd)" 2>/dev/null | grep -q libgcrypt || warn "afpfsd sans libgcrypt : l'authentification DHX2 risque d'échouer"
     ok "afpfs-ng installé"
 fi
