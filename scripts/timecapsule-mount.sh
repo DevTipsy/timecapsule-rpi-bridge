@@ -25,6 +25,7 @@ clean() {
     tc_log INFO clean_start fuse_conn="${id:-none}" fuse_waiting="${w:-NA}" afpfsd_pid="$(tc_afpfsd_pid)"
     # 0. démontage propre si afpfsd répond : il referme les fichiers ouverts et ferme la session (FPLogout).
     #    Tuer afpfsd sans cela laisse une session orpheline sur la capsule, qui la ralentit.
+    #    rc=1 est normal ici : afpfsd répond « échec » quand il ferme la dernière session.
     if [ -n "$id" ] && [ -n "$(tc_afpfsd_pid)" ]; then
         tc_run 15 afp_client unmount "$MOUNT_POINT"; tc_log INFO clean_step step=afp_logout rc="$TC_RC" ms="$TC_MS"
         id=$(tc_conn_id)
