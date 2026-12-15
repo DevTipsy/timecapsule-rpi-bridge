@@ -37,7 +37,12 @@ fi
 # Confirmation : 2 sondes DOWN consécutives (évite de réagir à un accroc de 30 s)
 # Une erreur franche (déconnecté, ENOTCONN, non monté) se traite tout de suite ; seul un timeout (rc 137),
 # qui peut être une lenteur passagère de la capsule, demande une seconde confirmation.
-if [ "${ST_FAILS:-0}" -lt 2 ] && [ "${s_stat_rc:-}" = 137 ] && [ "${s_fuse_waiting:-0}" != NA ] && [ "${s_fuse_waiting:-0}" -lt "$FUSE_QUEUE_MAX" ]; then
+# Si la capsule répond encore à la sonde DSI, elle est occupée et non morte : on patiente plus longtemps
+# (SLOW_CAPSULE_PATIENCE sondes). Couper afpfsd en pleine écriture laisse une session orpheline sur la
+# capsule, qui la ralentit encore : le 14/12 elle s'est figée 1 h après une récupération de ce genre.
+patience=2
+[ "${s_dsi_rc:-1}" = 0 ] && patience="$SLOW_CAPSULE_PATIENCE"
+if [ "${ST_FAILS:-0}" -lt "$patience" ] && [ "${s_stat_rc:-}" = 137 ] && [ "${s_fuse_waiting:-0}" != NA ] && [ "${s_fuse_waiting:-0}" -lt "$FUSE_QUEUE_MAX" ]; then
     tc_log WARN watchdog_waiting fails="${ST_FAILS:-0}" reasons="$REASONS"
     exit 0
 fi

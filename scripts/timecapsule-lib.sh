@@ -22,6 +22,7 @@ MOUNT_POINT="${MOUNT_POINT:-/mnt/timecapsule}"
 STAT_TIMEOUT="${STAT_TIMEOUT:-8}"          # s, accès au montage
 DISK_WARN_GB="${DISK_WARN_GB:-150}"        # alerte si moins de Go libres sur la capsule
 FUSE_QUEUE_MAX="${FUSE_QUEUE_MAX:-100}"    # requêtes FUSE en attente => montage considéré bloqué
+SLOW_CAPSULE_PATIENCE="${SLOW_CAPSULE_PATIENCE:-6}"  # sondes bloquées tolérées si la capsule répond encore (occupée, pas morte)
 SNAPSHOT_EVERY_S="${SNAPSHOT_EVERY_S:-300}" # instantané périodique quand tout va bien
 KEEPALIVE_WRITE_EVERY_S="${KEEPALIVE_WRITE_EVERY_S:-21600}"  # test d'écriture sur la capsule (0 = jamais). Rare : voir README
 DSI_PROBE="${DSI_PROBE:-/usr/local/bin/timecapsule-dsi-probe}"

@@ -23,6 +23,12 @@ clean() {
     local id w rc
     id=$(tc_conn_id); w=$(cat "/sys/fs/fuse/connections/$id/waiting" 2>/dev/null)
     tc_log INFO clean_start fuse_conn="${id:-none}" fuse_waiting="${w:-NA}" afpfsd_pid="$(tc_afpfsd_pid)"
+    # 0. démontage propre si afpfsd répond : il referme les fichiers ouverts et ferme la session (FPLogout).
+    #    Tuer afpfsd sans cela laisse une session orpheline sur la capsule, qui la ralentit.
+    if [ -n "$id" ] && [ -n "$(tc_afpfsd_pid)" ]; then
+        tc_run 15 afp_client unmount "$MOUNT_POINT"; tc_log INFO clean_step step=afp_logout rc="$TC_RC" ms="$TC_MS"
+        id=$(tc_conn_id)
+    fi
     # 1. libère d'un coup tous les processus bloqués sur le montage (ils reçoivent ENOTCONN)
     if [ -n "$id" ] && [ -w "/sys/fs/fuse/connections/$id/abort" ]; then
         echo 1 > "/sys/fs/fuse/connections/$id/abort"; tc_log INFO clean_step step=fuse_abort rc=$?
