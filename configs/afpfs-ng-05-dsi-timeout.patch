@@ -1,0 +1,32 @@
+--- include/afpfs-ng/dsi.h
++++ include/afpfs-ng/dsi.h
+@@ -29,7 +29,15 @@
+ 
+ #define DSI_BLOCK_TIMEOUT -1
+ #define DSI_DONT_WAIT 0
+-#define DSI_DEFAULT_TIMEOUT 5
++/* Was 5 s. A Time Capsule busy writing (journal flush, band file creation, disk
++   retries) often takes longer than that. The request was then dropped, the
++   caller got an error (Time Machine: -36 I/O error), the late reply showed up
++   as "I have no idea what this is a reply to" and clients retried on top of a
++   capsule that was already overloaded. 60 s was not enough either: on
++   2026-12-15 a read took about 2 minutes (a disk retrying a weak sector),
++   while the Mac kept waiting. Wait up to 5 minutes; the watchdog still steps
++   in if the capsule stops answering altogether. */
++#define DSI_DEFAULT_TIMEOUT 300
+ //a spun down time capsule can take up to 20 secs to
+ //wake up and reply to a mount request
+ #define DSI_OPENVOLUME_TIMEOUT 20
+--- lib/dsi.c
++++ lib/dsi.c
+@@ -310,6 +310,10 @@
+ 
+ 		if (rc==ETIMEDOUT) {
+ /* FIXME: should handle this case properly */
++			log_for_client(NULL,AFPFSD,LOG_WARNING,
++				"DSI request timed out after %ds, id %d (%s)\n",
++				new_request->wait,new_request->requestid,
++				afp_get_command_name(new_request->subcommand));
+ 			#ifdef DEBUG_DSI
+ 			printf("=== Timedout for %d\n",
+ 				new_request->requestid);

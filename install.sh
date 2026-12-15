@@ -63,7 +63,7 @@ ask_yn() { # ask_yn "Question" o|n -> 0 si oui
 [ -t 0 ] || die "Lancez ce script dans un terminal interactif (les mots de passe sont saisis à la main)."
 
 for f in scripts/timecapsule-lib.sh scripts/timecapsule-mount.sh scripts/timecapsule-keepalive.sh \
-         scripts/timecapsule-watchdog.sh scripts/timecapsule-ctl scripts/timecapsule-dsi-probe \
+         scripts/timecapsule-watchdog.sh scripts/timecapsule-ctl scripts/timecapsule-dsi-probe scripts/timecapsule-disktest \
          configs/Dockerfile configs/timecapsule.conf.template configs/smb-global.conf.template \
          configs/smb-share.conf.template configs/avahi-timecapsule.service \
          configs/timecapsule-mount.service configs/timecapsule-keepalive.service configs/timecapsule-keepalive.timer \
@@ -160,7 +160,7 @@ install -d -m 755 "$LIB_DIR"
 install -m 755 "$REPO_DIR/scripts/timecapsule-lib.sh" "$LIB_DIR/timecapsule-lib.sh"
 install -m 755 "$REPO_DIR/scripts/timecapsule-mount.sh" "$REPO_DIR/scripts/timecapsule-keepalive.sh" \
     "$REPO_DIR/scripts/timecapsule-watchdog.sh" "$REPO_DIR/scripts/timecapsule-ctl" \
-    "$REPO_DIR/scripts/timecapsule-dsi-probe" /usr/local/bin/
+    "$REPO_DIR/scripts/timecapsule-dsi-probe" "$REPO_DIR/scripts/timecapsule-disktest" /usr/local/bin/
 ln -sf /usr/local/bin/timecapsule-ctl /usr/local/bin/tc-ctl 2>/dev/null || true
 
 install -d -m 700 "$CONF_DIR" /var/log/timecapsule /var/log/timecapsule/incidents /var/lib/timecapsule
@@ -220,20 +220,22 @@ fi
 
 # ---------------------------------------------------------------- afpfs-ng
 # Le correctif de dsi_recv (débordement du tampon de réception, voir
-# configs/afpfs-ng-04-fix-dsi-recv-overflow.patch) laisse cette chaîne dans libafpclient.
+# configs/afpfs-ng-04-fix-dsi-recv-overflow.patch) et celui du délai de réponse porté de 5 s à 5 min
+# (configs/afpfs-ng-05-dsi-timeout.patch) laissent chacun une chaîne dans libafpclient.
 afpfs_has_dsi_fix() {
     local lib
     lib="$(ldd "$(command -v afpfsd)" 2>/dev/null | awk '/libafpclient/ {print $3}')"
-    [ -n "$lib" ] && grep -aq "DSI reply too large" "$lib"
+    [ -n "$lib" ] && grep -aq "DSI reply too large" "$lib" && grep -aq "DSI request timed out after" "$lib"
 }
 if command -v afp_client >/dev/null && command -v afpfsd >/dev/null && ldd "$(command -v afpfsd)" 2>/dev/null | grep -q libgcrypt && afpfs_has_dsi_fix; then
-    ok "afpfs-ng (avec DHX2 et correctif dsi_recv) déjà installé, compilation ignorée / already installed, skipping build"
+    ok "afpfs-ng (avec DHX2 et correctifs DSI) déjà installé, compilation ignorée / already installed, skipping build"
 else
     info "Compilation d'afpfs-ng via Docker (10 à 30 min sur un Pi, patience)..."
     rm -rf "$BUILD_DIR"
     git clone --depth 1 https://github.com/rc2dev/afpfs-ng-deb.git "$BUILD_DIR"
     cp "$REPO_DIR/configs/Dockerfile" "$BUILD_DIR/docker/Dockerfile"
     cp "$REPO_DIR/configs/afpfs-ng-04-fix-dsi-recv-overflow.patch" "$BUILD_DIR/patches/04-fix-dsi-recv-overflow.patch"
+    cp "$REPO_DIR/configs/afpfs-ng-05-dsi-timeout.patch" "$BUILD_DIR/patches/05-dsi-timeout.patch"
 
     # Patch allow_other : insère 2 lignes sed à la fin de apply_patches()
     awk '
@@ -255,7 +257,7 @@ else
     [ -n "$DEB" ] || die "Le paquet .deb n'a pas été généré / .deb not produced"
     apt-get install -y "$DEB"
 
-    afpfs_has_dsi_fix || die "Le correctif dsi_recv n'a pas été appliqué (patch amont modifié ?) / dsi_recv fix missing"
+    afpfs_has_dsi_fix || die "Les correctifs DSI n'ont pas été appliqués (patch amont modifié ?) / DSI fixes missing"
     ldd "$(command -v afpfsd)" 2>/dev/null | grep -q libgcrypt || warn "afpfsd sans libgcrypt : l'authentification DHX2 risque d'échouer"
     ok "afpfs-ng installé"
 fi
