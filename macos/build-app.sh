@@ -10,6 +10,7 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="$(cd "$DIR/.." && pwd)/dist"
 [ $# -gt 0 ] && OUT="$1"
+mkdir -p "$OUT" && OUT="$(cd "$OUT" && pwd)"   # chemin absolu : on change de dossier plus bas
 NAME="Pont Time Capsule"
 EXE=TimeCapsuleBridge
 VERSION="$(git -C "$DIR" describe --tags --always 2>/dev/null | sed 's/^v//' || echo 0.0.0)"
