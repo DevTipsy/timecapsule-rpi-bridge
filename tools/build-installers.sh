@@ -13,7 +13,7 @@ to_crlf() { sed 's/$/\r/' "$1" > "$2"; }
 build() { # build macOS|Windows
     local os=$1 dir="$STAGE/TimeCapsule-Bridge-$1"
     mkdir -p "$dir/payload"
-    ( cd "$ROOT" && tar --exclude='.DS_Store' -cf - install.sh scripts configs ) | tar -xf - -C "$dir/payload" 2>/dev/null
+    ( cd "$ROOT" && tar --exclude='.DS_Store' -cf - install.sh scripts configs web tools/build-afpfs-ng.sh ) | tar -xf - -C "$dir/payload" 2>/dev/null
     if [ "$os" = macOS ]; then
         install -m 755 "$OUT/macos/Installer-macOS.command" "$dir/Installer-macOS.command"
         cp "$OUT/LISEZ-MOI-macOS.txt" "$dir/LISEZ-MOI.txt"

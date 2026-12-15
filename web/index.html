@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pont Time Capsule</title>
+<style>
+:root{--bg:#f5f5f7;--card:#fff;--text:#1d1d1f;--muted:#6e6e73;--line:#d2d2d7;--accent:#0071e3;--ok:#1e8e3e;--warn:#b26a00;--bad:#d70015;--radius:14px}
+@media (prefers-color-scheme:dark){:root{--bg:#1c1c1e;--card:#2c2c2e;--text:#f5f5f7;--muted:#a1a1a6;--line:#3a3a3c;--accent:#0a84ff;--ok:#30d158;--warn:#ffb340;--bad:#ff453a}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;align-items:center;justify-content:space-between;padding:18px 24px;max-width:960px;margin:0 auto}
+header h1{font-size:20px;margin:0;font-weight:600}
+header .sub{color:var(--muted);font-size:13px}
+main{max-width:960px;margin:0 auto;padding:0 24px 40px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.card{background:var(--card);border-radius:var(--radius);padding:18px 20px;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 10px;font-weight:600}
+.big{font-size:22px;font-weight:600}
+.row{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.row span:first-child{color:var(--muted)}
+.badge{display:inline-flex;align-items:center;gap:8px;font-weight:600}
+.dot{width:11px;height:11px;border-radius:50%;background:var(--muted)}
+.ok .dot{background:var(--ok)}.warn .dot{background:var(--warn)}.bad .dot{background:var(--bad)}
+button,.btn{font:inherit;border:0;border-radius:10px;padding:9px 16px;background:var(--accent);color:#fff;cursor:pointer;font-weight:500}
+button.secondary{background:transparent;color:var(--accent);border:1px solid var(--line)}
+button:disabled{opacity:.5;cursor:default}
+.actions{display:flex;flex-wrap:wrap;gap:10px}
+input,select{font:inherit;width:100%;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
+label{display:block;margin:12px 0 4px;font-weight:500}
+.hint{color:var(--muted);font-size:13px;margin-top:4px}
+.list{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+.choice{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border:1px solid var(--line);border-radius:12px;cursor:pointer}
+.choice.sel{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent) inset}
+pre{background:var(--bg);border-radius:10px;padding:12px;overflow:auto;font-size:12.5px;max-height:320px;white-space:pre-wrap;margin:8px 0 0}
+.log .OK{color:var(--ok)}.log .ERR{color:var(--bad)}.log .WARN{color:var(--warn)}
+.events{font-size:13px;max-height:340px;overflow:auto}
+.events div{padding:4px 0;border-bottom:1px solid var(--line)}
+.events .ERROR{color:var(--bad)}.events .WARN{color:var(--warn)}
+.hidden{display:none!important}
+.steps{display:flex;gap:8px;margin-bottom:16px;color:var(--muted);font-size:13px}
+.steps b{color:var(--text)}
+dialog{border:0;border-radius:var(--radius);padding:22px;background:var(--card);color:var(--text);width:min(380px,90vw)}
+dialog::backdrop{background:rgba(0,0,0,.35)}
+.err{color:var(--bad);margin-top:8px;min-height:1em}
+details summary{cursor:pointer;color:var(--accent);margin-top:12px}
+code{background:var(--bg);padding:2px 6px;border-radius:6px}
+</style>
+</head>
+<body>
+<header>
+  <div><h1 data-i18n="title">Pont Time Capsule</h1><div class="sub" id="sub"></div></div>
+  <div class="actions"><button class="secondary hidden" id="btnLogin" data-i18n="unlock">Déverrouiller</button></div>
+</header>
+<main>
+
+<!-- ============ ASSISTANT ============ -->
+<section id="wizard" class="hidden">
+  <div class="steps" id="steps"></div>
+
+  <div class="card" id="w1">
+    <h2 data-i18n="w1t">1. Trouver la Time Capsule</h2>
+    <p data-i18n="w1p">Le Pi cherche les Time Capsule sur votre réseau. Elles doivent être allumées et branchées au même réseau que le Pi.</p>
+    <button id="btnScan" data-i18n="scan">Rechercher</button>
+    <div class="list" id="found"></div>
+    <details><summary data-i18n="manual">Saisir l'adresse à la main</summary>
+      <label data-i18n="ip">Adresse IP de la capsule</label><input id="ipManual" placeholder="192.168.1.15" inputmode="decimal">
+    </details>
+    <div class="err" id="w1err"></div>
+    <div class="actions" style="margin-top:14px"><button id="w1next" data-i18n="next">Continuer</button></div>
+  </div>
+
+  <div class="card hidden" id="w2">
+    <h2 data-i18n="w2t">2. Mots de passe</h2>
+    <label data-i18n="cpw">Mot de passe de la Time Capsule</label>
+    <input id="cpw" type="password" autocomplete="current-password">
+    <div class="hint" data-i18n="cpwh">Celui d'Utilitaire AirPort. Il est chiffré sur le Pi et ne quitte jamais votre réseau.</div>
+    <label data-i18n="vol">Nom du disque de la capsule</label>
+    <input id="vol">
+    <div class="hint" data-i18n="volh">Le nom affiché dans Utilitaire AirPort > Disques, sans espaces. En cas de doute, laissez la suggestion.</div>
+    <label><input type="checkbox" id="same" checked style="width:auto"> <span data-i18n="same">Utiliser le même mot de passe sur le Mac pour Time Machine</span></label>
+    <div id="spwBox" class="hidden"><label data-i18n="spw">Mot de passe pour Time Machine (sur le Mac)</label><input id="spw" type="password" autocomplete="new-password"></div>
+    <details><summary data-i18n="adv">Options avancées</summary>
+      <label data-i18n="cuser">Nom d'utilisateur AFP de la capsule (souvent vide)</label><input id="cuser">
+      <label data-i18n="maxs">Taille maximale de la sauvegarde (ex : 1500G, vide = illimitée)</label><input id="maxs" placeholder="1500G">
+    </details>
+    <div class="err" id="w2err"></div>
+    <div class="actions" style="margin-top:14px"><button class="secondary" id="w2back" data-i18n="back">Retour</button><button id="w2next" data-i18n="install">Connecter</button></div>
+  </div>
+
+  <div class="card hidden" id="w3">
+    <h2 data-i18n="w3t">3. Connexion</h2>
+    <pre class="log" id="log"></pre>
+    <div class="err" id="w3err"></div>
+    <div class="actions hidden" id="w3retry" style="margin-top:14px"><button class="secondary" id="w3back" data-i18n="back">Retour</button></div>
+  </div>
+
+  <div class="card hidden" id="w4">
+    <h2 data-i18n="w4t">C'est prêt</h2>
+    <p class="big" data-i18n="w4p">Votre Time Capsule est accessible depuis le Mac.</p>
+    <div id="tmhelp"></div>
+    <div class="actions" style="margin-top:14px"><button id="w4done" data-i18n="dash">Voir le tableau de bord</button></div>
+  </div>
+</section>
+
+<!-- ============ TABLEAU DE BORD ============ -->
+<section id="dash" class="hidden">
+  <div class="grid">
+    <div class="card"><h2 data-i18n="state">État</h2>
+      <div class="badge big" id="stBadge"><span class="dot"></span><span id="stText">…</span></div>
+      <div class="hint" id="stSince"></div>
+      <div class="hint" id="stHint"></div>
+    </div>
+    <div class="card"><h2 data-i18n="backup">Sauvegarde</h2>
+      <div class="big" id="bkText">…</div><div class="hint" id="bkSub"></div>
+    </div>
+    <div class="card"><h2 data-i18n="capsule">Capsule</h2>
+      <div class="row"><span data-i18n="ip">Adresse</span><span id="cIp"></span></div>
+      <div class="row"><span data-i18n="vol">Disque</span><span id="cVol"></span></div>
+      <div class="row"><span data-i18n="free">Libre</span><span id="cFree"></span></div>
+      <div class="row"><span data-i18n="resp">Temps de réponse</span><span id="cResp"></span></div>
+      <div class="row"><span data-i18n="tmo">Lenteurs (24 h)</span><span id="cTmo"></span></div>
+    </div>
+    <div class="card"><h2>Raspberry Pi</h2>
+      <div class="row"><span data-i18n="temp">Température</span><span id="pTemp"></span></div>
+      <div class="row"><span>Samba</span><span id="sSmb"></span></div>
+      <div class="row"><span data-i18n="mount">Montage</span><span id="sMount"></span></div>
+      <div class="row"><span data-i18n="watch">Surveillance</span><span id="sWatch"></span></div>
+      <div class="row"><span data-i18n="clients">Mac connectés</span><span id="sClients"></span></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:16px"><h2 data-i18n="addtm">Ajouter dans Time Machine</h2><div id="tmhelp2"></div></div>
+
+  <div class="card" style="margin-top:16px"><h2 data-i18n="actions">Actions</h2>
+    <div class="actions">
+      <button data-act="remount" data-i18n="remount">Remonter la capsule</button>
+      <button class="secondary" data-act="restart-samba" data-i18n="rsmb">Redémarrer Samba</button>
+      <button class="secondary" data-act="disktest" data-i18n="dtest">Tester le disque (10 min)</button>
+      <button class="secondary" id="btnReconf" data-i18n="reconf">Changer de capsule</button>
+    </div>
+    <div class="hint" id="actHint" data-i18n="lockh">Les actions demandent le mot de passe de la capsule.</div>
+    <pre class="log hidden" id="actLog"></pre>
+    <div id="dtBox" class="hidden"><h2 style="margin-top:16px" data-i18n="dres">Test du disque</h2><pre id="dtOut"></pre></div>
+  </div>
+
+  <div class="card" style="margin-top:16px"><h2 data-i18n="events">Événements récents</h2><div class="events" id="events"></div></div>
+</section>
+
+<dialog id="dlgLogin">
+  <form method="dialog" id="loginForm">
+    <h2 style="margin-top:0;font-size:18px" data-i18n="unlock">Déverrouiller</h2>
+    <label data-i18n="cpw">Mot de passe de la Time Capsule</label>
+    <input id="lpw" type="password" autocomplete="current-password">
+    <div class="err" id="lerr"></div>
+    <div class="actions" style="margin-top:14px;justify-content:flex-end">
+      <button class="secondary" value="cancel" type="button" id="lcancel" data-i18n="cancel">Annuler</button>
+      <button id="lok" type="submit" data-i18n="ok">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const EN = {
+ title:"Time Capsule Bridge",unlock:"Unlock",w1t:"1. Find the Time Capsule",w1p:"The Pi looks for Time Capsules on your network. They must be on and connected to the same network as the Pi.",
+ scan:"Search",manual:"Enter the address manually",ip:"Address",next:"Continue",w2t:"2. Passwords",cpw:"Time Capsule password",
+ cpwh:"The one from AirPort Utility. It is encrypted on the Pi and never leaves your network.",vol:"Disk",volh:"The name shown in AirPort Utility > Disks, without spaces. If unsure, keep the suggestion.",
+ same:"Use the same password on the Mac for Time Machine",spw:"Password for Time Machine (on the Mac)",adv:"Advanced options",cuser:"Capsule AFP user name (usually empty)",
+ maxs:"Maximum backup size (e.g. 1500G, empty = unlimited)",back:"Back",install:"Connect",w3t:"3. Connecting",w4t:"Ready",w4p:"Your Time Capsule is now available from your Mac.",
+ dash:"Open the dashboard",state:"Status",backup:"Backup",capsule:"Capsule",free:"Free",resp:"Response time",tmo:"Slowdowns (24 h)",temp:"Temperature",mount:"Mount",
+ watch:"Monitoring",clients:"Connected Macs",addtm:"Add to Time Machine",actions:"Actions",remount:"Remount the capsule",rsmb:"Restart Samba",dtest:"Test the disk (10 min)",
+ reconf:"Change capsule",lockh:"Actions require the Time Capsule password.",dres:"Disk test",events:"Recent events",cancel:"Cancel",ok:"OK"};
+const L = navigator.language.startsWith("fr") ? null : EN;
+const t = (k, fr) => (L && L[k]) || fr;
+if (L) { document.documentElement.lang = "en"; document.querySelectorAll("[data-i18n]").forEach(e => { if (L[e.dataset.i18n]) e.textContent = L[e.dataset.i18n]; }); document.title = L.title; }
+
+const $ = id => document.getElementById(id);
+const api = async (path, body) => {
+  const r = await fetch(path, body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json","X-TC-Request":"1"}, body:JSON.stringify(body)});
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && j.error === "auth") { const ok = await askLogin(); if (ok) return api(path, body); throw new Error("auth"); }
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+};
+const human = s => { if (s == null) return ""; const d = Math.floor(s/86400), h = Math.floor(s%86400/3600), m = Math.floor(s%3600/60);
+  return d ? `${d} j ${h} h` : h ? `${h} h ${m} min` : `${m} min`; };
+let S = null, choice = null, poll = null;
+
+function tmHelp(s) {
+  const user = s.smb_user || "timemachine";
+  return L ? `<ol><li>On the Mac: <b>System Settings › General › Time Machine</b>, click <b>+</b>.</li><li>Choose <b>TimeMachine</b> on <b>${s.hostname}</b>.</li><li>User: <code>${user}</code>, password: the one chosen during setup.</li></ol><div class="hint">In Finder: Go › Connect to Server › <code>${s.share_url}</code> to browse the whole disk.</div>`
+   : `<ol><li>Sur le Mac : <b>Réglages Système › Général › Time Machine</b>, cliquez sur <b>+</b>.</li><li>Choisissez <b>TimeMachine</b> sur <b>${s.hostname}</b>.</li><li>Utilisateur : <code>${user}</code>, mot de passe : celui choisi à la configuration.</li></ol><div class="hint">Dans le Finder : Aller › Se connecter au serveur › <code>${s.share_url}</code> pour parcourir tout le disque.</div>`;
+}
+
+// ---------------- assistant
+function wstep(n) { ["w1","w2","w3","w4"].forEach((w,i) => $(w).classList.toggle("hidden", i+1 !== n));
+  $("steps").innerHTML = [t("w1t","Capsule").replace(/^1\. /,""), t("w2t","Mots de passe").replace(/^2\. /,""), t("w3t","Connexion").replace(/^3\. /,"")]
+    .map((x,i) => i+1 === n ? `<b>${x}</b>` : x).join(" › "); }
+async function scan() {
+  $("btnScan").disabled = true; $("btnScan").textContent = t("searching","…"); $("found").innerHTML = ""; $("w1err").textContent = "";
+  try {
+    const caps = await api("/api/discover");
+    if (!caps.length) $("w1err").textContent = L ? "No Time Capsule found. Check that it is on, or enter its address." : "Aucune Time Capsule trouvée. Vérifiez qu'elle est allumée, ou saisissez son adresse.";
+    caps.forEach((c, i) => { const d = document.createElement("div"); d.className = "choice";
+      d.innerHTML = `<div><b>${c.name}</b><div class="hint">${c.model} · ${c.ip}</div></div><span>${c.is_time_capsule ? "Time Capsule" : ""}</span>`;
+      d.onclick = () => { document.querySelectorAll(".choice").forEach(x => x.classList.remove("sel")); d.classList.add("sel"); choice = c; };
+      $("found").appendChild(d); if (i === 0) d.click(); });
+  } catch (e) { $("w1err").textContent = e.message; }
+  $("btnScan").disabled = false; $("btnScan").textContent = t("scan","Rechercher");
+}
+$("btnScan").onclick = scan;
+$("w1next").onclick = () => {
+  const ip = $("ipManual").value.trim();
+  if (ip) choice = {ip, volume_hint: (choice && choice.volume_hint) || ""};
+  if (!choice) { $("w1err").textContent = L ? "Pick a capsule or enter its address." : "Choisissez une capsule ou saisissez son adresse."; return; }
+  if (!$("vol").value) $("vol").value = choice.volume_hint || "";
+  wstep(2); $("cpw").focus();
+};
+$("same").onchange = () => $("spwBox").classList.toggle("hidden", $("same").checked);
+$("w2back").onclick = () => wstep(1);
+$("w3back").onclick = () => wstep(2);
+$("w2next").onclick = async () => {
+  const cpw = $("cpw").value, spw = $("same").checked ? cpw : $("spw").value, vol = $("vol").value.trim();
+  if (!cpw) return $("w2err").textContent = L ? "Enter the Time Capsule password." : "Saisissez le mot de passe de la capsule.";
+  if (!/^[A-Za-z0-9._-]+$/.test(vol)) return $("w2err").textContent = L ? "Disk name: letters, digits, . _ - only (rename it in AirPort Utility if it has spaces)." : "Nom du disque : lettres, chiffres, . _ - seulement (renommez-le dans Utilitaire AirPort s'il contient des espaces).";
+  if (!spw) return $("w2err").textContent = L ? "Choose a Time Machine password." : "Choisissez un mot de passe pour Time Machine.";
+  $("w2err").textContent = ""; wstep(3); $("log").innerHTML = ""; $("w3err").textContent = ""; $("w3retry").classList.add("hidden");
+  try {
+    const {job} = await api("/api/setup", {ip: choice.ip, volume: vol, capsule_password: cpw, smb_password: spw,
+      capsule_user: $("cuser").value.trim(), max_size: $("maxs").value.trim()});
+    $("cpw").value = ""; $("spw").value = "";
+    const rc = await follow(job, $("log"));
+    if (rc === 0) { await refresh(); $("tmhelp").innerHTML = tmHelp(S); wstep(4); }
+    else { $("w3err").textContent = L ? "Setup failed: see the message above." : "La configuration a échoué : voir le message ci-dessus."; $("w3retry").classList.remove("hidden"); }
+  } catch (e) { $("w3err").textContent = e.message; $("w3retry").classList.remove("hidden"); }
+};
+$("w4done").onclick = () => show();
+
+async function follow(job, pre) {
+  pre.classList.remove("hidden");
+  for (;;) {
+    const j = await api("/api/job/" + job);
+    pre.innerHTML = j.lines.map(l => { const k = l.split(" ")[0]; return `<span class="${k}">${l.replace(/[<&]/g, c => c === "<" ? "&lt;" : "&amp;")}</span>`; }).join("\n");
+    pre.scrollTop = pre.scrollHeight;
+    if (j.done) return j.rc;
+    await new Promise(r => setTimeout(r, 1000));
+  }
+}
+
+// ---------------- connexion
+function askLogin() {
+  return new Promise(res => {
+    const d = $("dlgLogin"); $("lerr").textContent = ""; $("lpw").value = ""; d.showModal(); $("lpw").focus();
+    $("lcancel").onclick = () => { d.close(); res(false); };
+    $("loginForm").onsubmit = async ev => { ev.preventDefault();
+      const r = await fetch("/api/login", {method:"POST", headers:{"Content-Type":"application/json","X-TC-Request":"1"}, body:JSON.stringify({password:$("lpw").value})});
+      if (r.ok) { d.close(); refresh(); res(true); } else $("lerr").textContent = L ? "Wrong password" : "Mot de passe incorrect"; };
+  });
+}
+$("btnLogin").onclick = askLogin;
+
+// ---------------- tableau de bord
+document.querySelectorAll("[data-act]").forEach(b => b.onclick = async () => {
+  const act = b.dataset.act;
+  try {
+    const r = await api("/api/action", {action: act, minutes: 10});
+    if (r.job) await follow(r.job, $("actLog"));
+    refresh();
+  } catch (e) { if (e.message !== "auth") alert(e.message); }
+});
+$("btnReconf").onclick = async () => { if (!S.authenticated && !(await askLogin())) return; $("dash").classList.add("hidden"); $("wizard").classList.remove("hidden"); wstep(1); scan(); };
+
+function setBadge(el, cls, text) { el.className = "badge big " + cls; el.querySelector("span:last-child").textContent = text; }
+function render(s) {
+  $("sub").textContent = `${s.hostname}.local · ${s.version}`;
+  $("btnLogin").classList.toggle("hidden", !s.configured || s.authenticated);
+  const st = s.state, since = human(s.since_s);
+  const labels = L ? {OK:"Working",DOWN:"Capsule not responding",DEGRADED:"Slow",UNKNOWN:"Starting"} : {OK:"Tout fonctionne",DOWN:"La capsule ne répond pas",DEGRADED:"Ralenti",UNKNOWN:"Démarrage"};
+  setBadge($("stBadge"), st === "OK" ? "ok" : st === "DOWN" ? "bad" : "warn", labels[st] || st);
+  $("stSince").textContent = (L ? "for " : "depuis ") + since;
+  $("stHint").textContent = s.auth_failed ? (L ? "The capsule rejected the password: use “Change capsule”." : "La capsule a refusé le mot de passe : utilisez « Changer de capsule ».")
+    : st === "DOWN" && s.since_s > 600 ? (L ? "If this lasts, unplug the Time Capsule for 10 s and plug it back in." : "Si ça dure, débranchez la Time Capsule 10 secondes puis rebranchez-la.") : "";
+  const b = s.backups;
+  if (b.running) { $("bkText").textContent = L ? "In progress" : "En cours";
+    $("bkSub").textContent = (b.open_images || []).map(n => n.replace(/\.sparsebundle$/, "")).join(", ") + (b.running_since ? (L ? " · since " : " · depuis ") + b.running_since.slice(11,16) : ""); }
+  else if (b.recent.length) { const r = b.recent[0]; $("bkText").textContent = (L ? "Last: " : "Dernière : ") + r.end.slice(0,16).replace("T"," "); $("bkSub").textContent = (L ? "lasted " : "durée ") + human(r.duration_s); }
+  else { $("bkText").textContent = L ? "None seen yet" : "Aucune pour l'instant"; $("bkSub").textContent = ""; }
+  $("cIp").textContent = s.capsule.ip || "—"; $("cVol").textContent = s.capsule.volume || "—";
+  $("cFree").textContent = s.capsule.free_gb ? s.capsule.free_gb + " Go" : "—";
+  $("cResp").textContent = s.capsule.response_ms && s.capsule.response_ms !== "NA" ? s.capsule.response_ms + " ms" : "—";
+  $("cTmo").textContent = s.afp_timeouts_24h ?? "—";
+  $("pTemp").textContent = s.pi.temp_c ? s.pi.temp_c + " °C" : "—";
+  const yes = v => v === "active" ? "✓" : v;
+  $("sSmb").textContent = yes(s.services.samba); $("sMount").textContent = yes(s.services.mount); $("sWatch").textContent = yes(s.services.watchdog);
+  $("sClients").textContent = s.smb_clients.length ? s.smb_clients.map(c => c.split("@")[1]).join(", ") : "—";
+  $("tmhelp2").innerHTML = tmHelp(s);
+  $("actHint").classList.toggle("hidden", !!s.authenticated);
+  if (s.disktest.output) { $("dtBox").classList.remove("hidden"); $("dtOut").textContent = s.disktest.output + (s.disktest.running ? "\n…" : ""); }
+}
+async function refresh() {
+  S = await api("/api/status");
+  if (!$("dash").classList.contains("hidden")) render(S);
+  const ev = await api("/api/events");
+  $("events").innerHTML = ev.map(e => `<div class="${e.level}">${e.time.replace("T"," ")} · ${e.text.replace(/[<&]/g, c => c === "<" ? "&lt;" : "&amp;")}</div>`).join("");
+}
+async function show() {
+  S = await api("/api/status");
+  if (!S.configured) { $("wizard").classList.remove("hidden"); $("dash").classList.add("hidden"); wstep(1); scan(); }
+  else { $("wizard").classList.add("hidden"); $("dash").classList.remove("hidden"); render(S); refresh(); clearInterval(poll); poll = setInterval(refresh, 15000); }
+}
+show();
+</script>
+</body>
+</html>

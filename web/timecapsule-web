@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""Page web du pont Time Capsule : assistant de configuration et tableau de bord.
+
+Python standard uniquement (aucune dépendance). Tourne en root via
+timecapsule-web.service, écoute sur TC_WEB_PORT (80 par défaut).
+
+Sécurité :
+  - Tant que le pont n'est pas configuré, l'assistant est ouvert à tout le réseau
+    local, comme la première configuration d'une box.
+  - Ensuite, toute action (remonter, régler, tester le disque, reconfigurer)
+    demande le mot de passe de la capsule, comparé à celui chiffré par systemd.
+  - Les mots de passe passent à timecapsule-setup par un pipe, jamais en argument.
+  - Les requêtes POST doivent porter l'en-tête X-TC-Request : un formulaire
+    d'un autre site ne peut pas l'ajouter (protection CSRF).
+  - L'état (lecture seule) reste lisible sans mot de passe : l'app Mac s'en sert
+    pour ses notifications.
+"""
+import hmac, http.server, ipaddress, json, os, re, secrets, shlex, socket, socketserver
+import struct, subprocess, threading, time, urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+
+PORT = int(os.environ.get("TC_WEB_PORT", "80"))
+SHARE = os.environ.get("TC_SHARE_DIR", "/usr/local/share/timecapsule")
+CONF_DIR = "/etc/timecapsule"
+CONF = f"{CONF_DIR}/timecapsule.conf"
+STATE = "/var/lib/timecapsule/state.env"
+EVENTS = "/var/log/timecapsule/events.log"
+CREDS = ["/etc/timecapsule/capsule-password.cred", "/run/timecapsule/capsule-password.cred"]
+DISKTEST_OUT = "/var/lib/timecapsule/disktest.txt"
+SETUP = "/usr/local/bin/timecapsule-setup"
+CTL = "/usr/local/bin/timecapsule-ctl"
+SESSION_TTL = 12 * 3600
+
+sessions = {}            # jeton -> expiration
+jobs = {}                # id -> {"lines": [...], "done": bool, "rc": int}
+lock = threading.Lock()
+login_fail = {"t": 0.0}
+
+
+def run(cmd, timeout=20, input_text=None):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input_text)
+        return p.returncode, p.stdout, p.stderr
+    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+        return 124, "", str(e)
+
+
+def read_kv(path):
+    """Lit un fichier KEY=valeur écrit par bash (printf %q)."""
+    out = {}
+    try:
+        with open(path) as f:
+            for line in f:
+                m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line.rstrip("\n"))
+                if m:
+                    try:
+                        v = shlex.split(m.group(2))
+                        out[m.group(1)] = v[0] if v else ""
+                    except ValueError:
+                        out[m.group(1)] = m.group(2)
+    except OSError:
+        pass
+    return out
+
+
+def snap_dict(snap):
+    return dict(kv.split("=", 1) for kv in (snap or "").split() if "=" in kv)
+
+
+def configured():
+    if os.path.exists(f"{CONF_DIR}/configured"):
+        return True
+    return os.path.exists(CONF) and os.path.getsize(CONF) > 0
+
+
+def svc(name):
+    return run(["systemctl", "is-active", name], 5)[1].strip() or "unknown"
+
+
+def event_field(line, key):
+    m = re.search(key + r'=("([^"]*)"|\S+)', line)
+    if not m:
+        return None
+    return m.group(2) if m.group(2) is not None else m.group(1)
+
+
+def recent_events(n=40, include_snapshots=False):
+    try:
+        with open(EVENTS, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 400_000))
+            lines = f.read().decode("utf-8", "replace").splitlines()[1:]
+    except OSError:
+        return []
+    out = []
+    for line in reversed(lines):
+        ev = event_field(line, "event")
+        if not include_snapshots and ev in ("snapshot", "still_DOWN", "still_DEGRADED", "watchdog_waiting",
+                                            "recovery_suspended"):
+            continue
+        out.append({"time": line[:19], "level": event_field(line, "level"), "event": ev,
+                    "text": line[25:].split(" snap=")[0][:300]})
+        if len(out) >= n:
+            break
+    return out
+
+
+def backups():
+    """Sessions de sauvegarde vues par le pont (trafic vers la capsule)."""
+    starts, items = None, []
+    for e in reversed(recent_events(400)):
+        if e["event"] == "backup_traffic_start":
+            starts = e["time"]
+        elif e["event"] == "backup_traffic_end":
+            line = e["text"]
+            items.append({"start": event_field(line, "started") or starts, "end": e["time"],
+                          "duration_s": int(event_field(line, "duration_s") or 0)})
+            starts = None
+    # Le trafic s'arrête pendant les phases calmes (« Recherche des modifications ») alors que la
+    # sauvegarde continue : le signal fiable est l'image .sparsebundle ouverte par un Mac dans Samba.
+    open_images = sparsebundles_open()
+    running = starts is not None or bool(open_images)
+    return {"running": running, "running_since": starts, "open_images": open_images,
+            "recent": items[-8:][::-1]}
+
+
+def sparsebundles_open():
+    _, out, _ = run(["smbstatus", "-L"], timeout=10)
+    names = set()
+    for line in out.splitlines():
+        i = line.find(".sparsebundle")
+        if i > 0 and "/mnt/" in line:
+            # « .../mnt/timecapsule   Mac mini de X.sparsebundle/bands/87a   Tue ... »
+            head = line[:i]
+            names.add(head.split("   ")[-1].strip())
+    return sorted(names)
+
+
+def afp_timeouts_24h():
+    rc, out, _ = run(["journalctl", "-t", "afpfsd", "--since", "-24h", "--no-pager", "-o", "cat"], 10)
+    return out.count("timed out after") if rc == 0 else None
+
+
+def status():
+    conf = read_kv(CONF)
+    st = read_kv(STATE)
+    now = int(time.time())
+    snap = snap_dict(st.get("ST_PREV_SNAP"))
+    smb_user = read_kv(f"{CONF_DIR}/smb-user").get("SMB_USER")
+    if not smb_user:
+        try:
+            m = re.search(r"^valid users\s*=\s*(\S+)", open("/etc/samba/timecapsule-share.conf").read(), re.M)
+            smb_user = m.group(1) if m else None
+        except OSError:
+            smb_user = None
+    cred = "persistent" if os.path.exists(CREDS[0]) else ("memory" if os.path.exists(CREDS[1]) else "none")
+    disktest = None
+    try:
+        disktest = open(DISKTEST_OUT).read()[-3000:]
+    except OSError:
+        pass
+    host = socket.gethostname().split(".")[0]
+    return {
+        "configured": configured(),
+        "version": (open(f"{SHARE}/VERSION").read().strip() if os.path.exists(f"{SHARE}/VERSION") else "dev"),
+        "hostname": host,
+        "share_url": f"smb://{host}.local/TimeMachine",
+        "state": st.get("ST_STATE", "UNKNOWN"),
+        "since_s": now - int(st.get("ST_SINCE") or now),
+        "last_ok": int(st.get("ST_LAST_GOOD_T") or 0) or None,
+        "services": {k: svc(v) for k, v in [("mount", "timecapsule-mount.service"), ("samba", "smbd"),
+                                            ("keepalive", "timecapsule-keepalive.timer"),
+                                            ("watchdog", "timecapsule-watchdog.timer")]},
+        "credential": cred,
+        "auth_failed": os.path.exists("/var/lib/timecapsule/auth_failed"),
+        "capsule": {"ip": conf.get("CAPSULE_IP"), "volume": conf.get("VOLUME_NAME"),
+                    "free_gb": st.get("ST_DISK_AVAIL_GB") or snap.get("capsule_free_gb"),
+                    "response_ms": snap.get("dsi_ms"), "mount_ms": snap.get("stat_ms")},
+        "pi": {"temp_c": snap.get("temp_c"), "mem_avail_mb": snap.get("mem_avail_mb"),
+               "throttled": snap.get("throttled")},
+        "smb_user": smb_user,
+        "smb_clients": [c for c in (st.get("ST_SMB_CLIENTS") or "").split() if c],
+        "backups": backups(),
+        "afp_timeouts_24h": afp_timeouts_24h(),
+        "disktest": {"running": disktest_running(), "output": disktest},
+    }
+
+
+# ------------------------------------------------------------------ découverte des capsules
+def dsi_server_info(ip, timeout=1.5):
+    """DSIGetStatus sans mot de passe : nom et modèle du serveur AFP."""
+    try:
+        s = socket.create_connection((ip, 548), timeout=timeout)
+    except OSError:
+        return None
+    try:
+        s.settimeout(timeout)
+        s.sendall(struct.pack(">BBHIII", 0, 3, 1, 0, 0, 0))
+        buf = b""
+        while len(buf) < 16:
+            c = s.recv(16 - len(buf))
+            if not c:
+                return None
+            buf += c
+        length = struct.unpack(">I", buf[8:12])[0]
+        body = b""
+        while len(body) < length:
+            c = s.recv(length - len(body))
+            if not c:
+                break
+            body += c
+        mt_off = struct.unpack(">H", body[0:2])[0]
+        name = body[11:11 + body[10]].decode("mac_roman", "replace")
+        model = body[mt_off + 1:mt_off + 1 + body[mt_off]].decode("mac_roman", "replace")
+        return {"ip": ip, "name": name, "model": model}
+    except (OSError, struct.error, IndexError):
+        return None
+    finally:
+        s.close()
+
+
+def local_networks():
+    rc, out, _ = run(["ip", "-4", "-o", "addr", "show", "scope", "global"], 5)
+    nets = set()
+    for line in out.splitlines():
+        m = re.search(r"inet (\S+)", line)
+        if m:
+            net = ipaddress.ip_interface(m.group(1)).network
+            if net.prefixlen < 24:      # on se limite à un /24 autour du Pi
+                net = ipaddress.ip_interface(f"{m.group(1).split('/')[0]}/24").network
+            nets.add(net)
+    return list(nets)
+
+
+def discover():
+    hosts = [str(h) for net in local_networks() for h in net.hosts()]
+    with ThreadPoolExecutor(max_workers=64) as ex:
+        found = [r for r in ex.map(dsi_server_info, hosts) if r]
+    # On ne garde que les appareils Apple AirPort (Time Capsule, AirPort Extreme + disque)
+    caps = [f for f in found if re.search(r"TimeCapsule|AirPort", f["model"], re.I)] or found
+    for c in caps:
+        c["is_time_capsule"] = bool(re.search(r"TimeCapsule", c["model"], re.I))
+        c["volume_hint"] = re.sub(r"[^A-Za-z0-9._-]", "", c["name"]) or "Data"
+    return caps
+
+
+# ------------------------------------------------------------------ authentification
+def check_capsule_password(pw):
+    for path in CREDS:
+        if os.path.exists(path):
+            rc, out, _ = run(["systemd-creds", "decrypt", "--name=capsule-password", path, "-"], 10)
+            if rc == 0:
+                return hmac.compare_digest(out.encode(), pw.encode())
+    return False
+
+
+def new_session():
+    tok = secrets.token_urlsafe(32)
+    with lock:
+        now = time.time()
+        for k in [k for k, v in sessions.items() if v < now]:
+            del sessions[k]
+        sessions[tok] = now + SESSION_TTL
+    return tok
+
+
+# ------------------------------------------------------------------ tâches de fond
+def start_job(cmd, input_text=None):
+    jid = secrets.token_hex(6)
+    jobs[jid] = {"lines": [], "done": False, "rc": None}
+
+    def worker():
+        try:
+            p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+            if input_text is not None:
+                p.stdin.write(input_text)
+            p.stdin.close()
+            for line in p.stdout:
+                jobs[jid]["lines"].append(line.rstrip("\n")[:500])
+            jobs[jid]["rc"] = p.wait()
+        except Exception as e:      # le résultat doit toujours remonter à la page
+            jobs[jid]["lines"].append(f"ERR {e}")
+            jobs[jid]["rc"] = 1
+        jobs[jid]["done"] = True
+
+    threading.Thread(target=worker, daemon=True).start()
+    return jid
+
+
+def disktest_running():
+    return run(["pgrep", "-f", "timecapsule-disktest"], 5)[0] == 0
+
+
+def start_disktest(minutes):
+    if disktest_running():
+        return
+    with open(DISKTEST_OUT, "w") as f:
+        f.write(time.strftime("Test lancé le %Y-%m-%d à %H:%M\n"))
+    subprocess.Popen(f"/usr/local/bin/timecapsule-disktest --minutes {int(minutes)} >> {DISKTEST_OUT} 2>&1",
+                     shell=True, start_new_session=True)
+
+
+# ------------------------------------------------------------------ HTTP
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "timecapsule-web"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def send_json(self, obj, code=200, headers=None):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def authed(self):
+        if not configured():
+            return True
+        m = re.search(r"tc_session=([A-Za-z0-9_-]+)", self.headers.get("Cookie", ""))
+        with lock:
+            return bool(m) and sessions.get(m.group(1), 0) > time.time()
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 20000:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n) or b"{}")
+        except json.JSONDecodeError:
+            return {}
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            try:
+                data = open(f"{SHARE}/web/index.html", "rb").read()
+            except OSError:
+                data = b"index.html introuvable"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.end_headers()
+            self.wfile.write(data)
+        elif path == "/api/status":
+            s = status()
+            s["authenticated"] = self.authed()
+            self.send_json(s)
+        elif path == "/api/events":
+            self.send_json(recent_events(60))
+        elif path == "/api/discover":
+            self.send_json(discover())
+        elif path.startswith("/api/job/"):
+            j = jobs.get(path.rsplit("/", 1)[-1])
+            self.send_json(j or {"error": "inconnu"}, 200 if j else 404)
+        elif path == "/api/report":
+            if not self.authed():
+                return self.send_json({"error": "auth"}, 401)
+            self.send_json({"text": run([CTL, "report"], 30)[1]})
+        else:
+            self.send_json({"error": "introuvable"}, 404)
+
+    def do_POST(self):
+        if self.headers.get("X-TC-Request") != "1":
+            return self.send_json({"error": "en-tête X-TC-Request manquant"}, 403)
+        path = urllib.parse.urlparse(self.path).path
+        data = self.body()
+        if path == "/api/login":
+            if time.time() - login_fail["t"] < 2:
+                time.sleep(2)
+            if check_capsule_password(str(data.get("password", ""))):
+                tok = new_session()
+                return self.send_json({"ok": True}, headers={
+                    "Set-Cookie": f"tc_session={tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL}"})
+            login_fail["t"] = time.time()
+            return self.send_json({"ok": False, "error": "Mot de passe incorrect"}, 401)
+        if path == "/api/logout":
+            return self.send_json({"ok": True}, headers={"Set-Cookie": "tc_session=; Path=/; Max-Age=0"})
+        if not self.authed():
+            return self.send_json({"error": "auth"}, 401)
+        if path == "/api/setup":
+            args = [SETUP, "configure", "--ip", str(data.get("ip", "")), "--volume", str(data.get("volume", "")),
+                    "--smb-user", str(data.get("smb_user") or "timemachine"), "--secrets-stdin"]
+            if data.get("capsule_user"):
+                args += ["--capsule-user", str(data["capsule_user"])]
+            if data.get("max_size"):
+                args += ["--max-size", str(data["max_size"])]
+            cpw, spw = str(data.get("capsule_password", "")), str(data.get("smb_password", ""))
+            if "\n" in cpw or "\n" in spw or not cpw or not spw:
+                return self.send_json({"error": "mots de passe invalides"}, 400)
+            jid = start_job(args, f"{cpw}\n{spw}\n")
+            return self.send_json({"job": jid})
+        if path == "/api/action":
+            act = data.get("action")
+            if act == "remount":
+                return self.send_json({"job": start_job(["/bin/sh", "-c",
+                    f"{CTL} clean && systemctl restart timecapsule-mount.service && systemctl start smbd "
+                    "&& echo 'OK Capsule remontée'"])})
+            if act == "restart-samba":
+                return self.send_json({"job": start_job(["/bin/sh", "-c",
+                    "systemctl restart smbd && echo 'OK Samba redémarré'"])})
+            if act == "disktest":
+                start_disktest(min(max(int(data.get("minutes", 10)), 1), 60))
+                return self.send_json({"ok": True})
+            if act == "max-size":
+                v = str(data.get("value", ""))
+                if not re.fullmatch(r"[0-9]+[GT]|none", v):
+                    return self.send_json({"error": "valeur invalide"}, 400)
+                return self.send_json({"job": start_job([CTL, "set-max-size", v])})
+            return self.send_json({"error": "action inconnue"}, 400)
+        self.send_json({"error": "introuvable"}, 404)
+
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+if __name__ == "__main__":
+    Server(("::", PORT), Handler).serve_forever()

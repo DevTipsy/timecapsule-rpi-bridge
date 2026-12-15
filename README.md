@@ -14,6 +14,24 @@ Mac (Time Machine / SMB) ──> Raspberry Pi (Samba) ──> Time Capsule (AFP)
                            /mnt/timecapsule
 ```
 
+## Simplest way / Le plus simple
+
+**1. Flash the ready-made image / Flashez l'image toute prête.** Download `timecapsule-bridge-…-arm64.img.xz` from the [Releases](https://github.com/DevTipsy/timecapsule-rpi-bridge/releases) page and write it to a micro-SD card with [Raspberry Pi Imager](https://www.raspberrypi.com/software/) (*Choose OS › Use custom*). In the Imager settings, set a username and password (and Wi-Fi if you have no Ethernet). Everything is already installed.
+
+Téléchargez l'image sur la page [Releases](https://github.com/DevTipsy/timecapsule-rpi-bridge/releases), écrivez-la sur une carte micro-SD avec Raspberry Pi Imager (*Choisir l'OS › Utiliser une image personnalisée*), choisissez un nom d'utilisateur et un mot de passe dans les réglages. Tout est déjà installé.
+
+**2. Open / Ouvrez `http://timecapsule.local/`** from a Mac (or iPhone, PC) on the same network. A 3-step assistant finds the Time Capsule by itself, asks for its password, and connects it. Then a dashboard shows the state of the capsule, the backups, the Pi temperature, and offers *Remount*, *Restart Samba* and a read-only *Disk test*.
+
+Depuis un Mac (ou un iPhone, un PC) du même réseau. Un assistant en 3 étapes trouve la Time Capsule tout seul, demande son mot de passe et la connecte. Ensuite un tableau de bord montre l'état de la capsule, les sauvegardes, la température du Pi, et propose *Remonter*, *Redémarrer Samba* et un *Test du disque* en lecture seule.
+
+**3. Optional Mac app / App Mac facultative.** `Pont Time Capsule.app` (Releases) sits in the menu bar, finds the Pi by itself, opens the dashboard in a window, and sends a notification if the capsule stops answering for more than 5 minutes. Unsigned: right-click › Open the first time.
+
+`Pont Time Capsule.app` se met dans la barre des menus, trouve le Pi toute seule, ouvre le tableau de bord dans une fenêtre et envoie une notification si la capsule ne répond plus pendant plus de 5 minutes. Non signée : clic droit › Ouvrir la première fois.
+
+Already have a Pi with Raspberry Pi OS? Use the installer below: it sets up the same web page (on port 8080 if port 80 is taken, e.g. by Pi-hole).
+
+Vous avez déjà un Pi sous Raspberry Pi OS ? Utilisez l'installateur ci-dessous : il installe la même page web (sur le port 8080 si le port 80 est pris, par exemple par Pi-hole).
+
 ## Easy install for beginners / Installation facile pour les débutants
 
 No command line needed: download the zip for your computer, unzip it, and double-click the installer. It copies the project to your Raspberry Pi and runs the setup there. **The Pi asks for its own passwords; the installer never sees them.**
@@ -54,7 +72,7 @@ No `git`? Download the ZIP from GitHub (**Code > Download ZIP**), copy it to the
 
 Sans `git` ? Téléchargez le ZIP depuis GitHub (**Code > Download ZIP**), copiez-le sur le Pi, décompressez-le, puis lancez `sudo bash install.sh` dans le dossier.
 
-Before you start, rename the Time Capsule disk **without spaces** in AirPort Utility (e.g. `AirPortTimeCapsule`). The installer asks for the capsule IP, the volume name, a Samba username (an existing Linux user on the Pi) and an optional max backup size. Then it does everything: installs packages, compiles afpfs-ng with Docker (10 to 30 minutes on a Pi), patches `allow_other`, configures Samba, Avahi, systemd, sysctl and the monitoring, and mounts the capsule. When it finishes, pick **TimeMachine** on `<hostname>.local` in *System Settings > General > Time Machine*.
+Before you start, rename the Time Capsule disk **without spaces** in AirPort Utility (e.g. `AirPortTimeCapsule`). The installer asks for the capsule IP, the volume name, a Samba username (an existing Linux user on the Pi) and an optional max backup size. Then it does everything: installs packages, compiles afpfs-ng natively with its fixes (5 to 15 minutes on a Pi, no Docker), patches `allow_other`, configures Samba, Avahi, systemd, sysctl the monitoring and the web dashboard, and mounts the capsule. When it finishes, pick **TimeMachine** on `<hostname>.local` in *System Settings > General > Time Machine*.
 
 **No password is ever written in clear text, passed on a command line, or read by the installer** (see [Security](#security)):
 
@@ -71,7 +89,7 @@ The Apple Time Capsule only shares its disk via AFP (Apple Filing Protocol). Mod
 
 This guide walks you through:
 
-1. **Compiling afpfs-ng** with libgcrypt (for DHX2 authentication) and allow_other (for Samba access) using Docker
+1. **Compiling afpfs-ng** with libgcrypt (for DHX2 authentication) and allow_other (for Samba access), built natively on the Pi by `tools/build-afpfs-ng.sh`
 2. **Mounting the Time Capsule** via AFP on the Raspberry Pi
 3. **Configuring Samba** with specific options that prevent crashes on FUSE mounts
 4. **Configuring Avahi** so macOS auto-discovers the Pi as a Time Machine target
@@ -82,8 +100,9 @@ This guide walks you through:
 
 | Problem | Solution |
 |---------|----------|
-| afpfs-ng won't compile on modern systems | Built via Docker using [rc2dev/afpfs-ng-deb](https://github.com/rc2dev/afpfs-ng-deb) + libgcrypt20-dev |
-| Pre-built package lacks DHX2 authentication | Added libgcrypt20-dev to Dockerfile |
+| afpfs-ng won't compile on modern systems | Patches from [rc2dev/afpfs-ng-deb](https://github.com/rc2dev/afpfs-ng-deb), relaxed GCC 14 errors, built into a .deb |
+| Pre-built package lacks DHX2 authentication | Built against libgcrypt20-dev |
+| Slow capsule disks made afpfs-ng drop the backup after 5 s | Reply-size fix + 5-minute DSI timeout (patches 04 and 05) |
 | FUSE blocks access from other users (Samba) | Patched source: `changeuid=1` + `if(1)` in commands.c |
 | Samba kernel oplocks crash FUSE mount | `kernel oplocks = no` + `kernel share modes = no` in smb.conf |
 | Extended attributes not supported on FUSE/AFP | `streams_depot` instead of `streams_xattr` |
@@ -174,8 +193,10 @@ On the Mac, [`tools/mac-timemachine-report.sh`](tools/mac-timemachine-report.sh)
 ## Repository Layout
 
 ```
-install.sh                         Interactive installer (run with sudo bash)
+install.sh                         Interactive installer (run with sudo bash): asks, then calls timecapsule-setup
 scripts/
+  timecapsule-setup                Setup engine shared by install.sh, the web assistant and the Pi image
+  timecapsule-disktest             Read-only disk speed / health test (slow or stuck reads)
   timecapsule-lib.sh               Shared functions: timeouts, snapshot, state machine, logs
   timecapsule-mount.sh             Mount / unmount / clean (password via systemd or hidden prompt)
   timecapsule-keepalive.sh         Layer 2, every minute (+ health probe and logging)
@@ -183,7 +204,14 @@ scripts/
   timecapsule-ctl                  status, report, logs, set-password, mount, audit
   timecapsule-dsi-probe            Low-level AFP probe (is the capsule itself alive?)
 configs/
-  Dockerfile                       afpfs-ng build image (adds libgcrypt for DHX2)
+  afpfs-ng-0{4,5}-*.patch          afpfs-ng fixes: DSI reply overflow, 5-minute timeout for slow disks
+  timecapsule-web.service, avahi-timecapsule-web.service   Web dashboard and its Bonjour name
+web/
+  timecapsule-web                  Web server (Python, no dependencies): setup assistant + dashboard + JSON API
+  index.html                       The page (French / English)
+image/build-image.sh               Builds the ready-to-flash Pi image (run on arm64 Linux, used by GitHub Actions)
+macos/                             Menu bar app (SwiftUI), built by macos/build-app.sh
+.github/workflows/build.yml        Builds the image and the Mac app; a v* tag makes a draft release
   timecapsule.conf.template        Capsule IP / volume (no password)
   timecapsule-mount.service        systemd mount unit
   timecapsule-{keepalive,watchdog}.{service,timer}   systemd timers (replace cron)
@@ -198,6 +226,7 @@ installers/
   TimeCapsule-Bridge-Windows.zip    Beginner installer for Windows (double-click)
   macos/, windows/                  Sources of the launchers (zips are built from these)
 tools/
+  build-afpfs-ng.sh                Builds afpfs-ng (with libgcrypt + fixes) into a .deb, natively
   mac-timemachine-report.sh        Run on the Mac: Time Machine destinations and errors
   mac-tm-logger.sh, install-mac-logger.sh   Durable Time Machine log on the Mac (LaunchAgent)
   build-installers.sh              Rebuild the installer zips

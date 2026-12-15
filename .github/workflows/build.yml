@@ -1,0 +1,63 @@
+# Fabrique l'image Raspberry Pi prête à flasher et l'app Mac.
+# Les fichiers produits sont téléchargeables dans l'onglet Actions (« artifacts »).
+# Une version publique (release) n'est créée que pour un tag v*, poussé à la main.
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    paths:
+      - "scripts/**"
+      - "configs/**"
+      - "web/**"
+      - "tools/**"
+      - "image/**"
+      - "macos/**"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  pi-image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Outils
+        run: sudo apt-get update -q && sudo apt-get install -y -q parted e2fsprogs xz-utils
+      - name: Image
+        run: sudo bash image/build-image.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-raspberry-pi
+          path: dist/*.img.xz*
+          compression-level: 0
+
+  mac-app:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: App
+        run: bash macos/build-app.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-mac
+          path: dist/*.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [pi-image, mac-app]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          draft: true

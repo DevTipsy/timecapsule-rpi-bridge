@@ -1,0 +1,288 @@
+#!/bin/bash
+# =============================================================================
+#  Moteur d'installation du pont Time Capsule, sans questions.
+#  Utilisé par install.sh (terminal), par la page web et par l'image Pi.
+#
+#  timecapsule-setup install-base [--repo DIR] [--afpfs-deb FICHIER] [--no-start]
+#       paquets, scripts, services, afpfs-ng, page web. Ne touche pas à la capsule.
+#  timecapsule-setup configure --ip IP --volume NOM [--capsule-user U] [--smb-user U]
+#       [--max-size 1500G] [--ephemeral] [--secrets-stdin]
+#       règle le pont pour une capsule et démarre tout.
+#       --secrets-stdin : lit 2 lignes sur l'entrée standard (mot de passe de la
+#       capsule, puis mot de passe Samba). Sinon les outils les demandent au terminal.
+#  timecapsule-setup is-configured      code 0 si le pont est déjà réglé
+#
+#  Les mots de passe ne passent jamais en argument (visibles dans `ps`) ni en clair
+#  dans un fichier : ils vont par un pipe à systemd-creds et à smbpasswd.
+#  Chaque étape affiche une ligne « STEP / OK / WARN / ERR » que la page web relaie.
+# =============================================================================
+set -euo pipefail
+
+CONF_DIR=/etc/timecapsule
+SHARE_DIR=/usr/local/share/timecapsule
+LIB_DIR=/usr/local/lib/timecapsule
+MOUNT_POINT=/mnt/timecapsule
+DEFAULT_SMB_USER=timemachine
+
+step() { echo "STEP $*"; }
+ok()   { echo "OK $*"; }
+warn() { echo "WARN $*"; }
+die()  { echo "ERR $*"; exit 1; }
+
+# Remplace @CLE@ par une valeur (sans interpréter &, \ ou /)
+render() {
+    local text="$1" out key val; shift
+    while [ $# -gt 0 ]; do
+        key="@$1@"; val="$2"; out=""
+        while [[ "$text" == *"$key"* ]]; do
+            out="$out${text%%"$key"*}$val"
+            text="${text#*"$key"}"
+        done
+        text="$out$text"
+        shift 2
+    done
+    printf '%s\n' "$text"
+}
+
+[ "$(id -u)" -eq 0 ] || die "à lancer en root (sudo)"
+
+# ---------------------------------------------------------------- install-base
+afpfs_ok() {
+    command -v afpfsd >/dev/null || return 1
+    local lib
+    lib="$(ldd "$(command -v afpfsd)" 2>/dev/null | awk '/libafpclient/ {print $3}')"
+    [ -n "$lib" ] && grep -aq "DSI reply too large" "$lib" && grep -aq "DSI request timed out after" "$lib" \
+        && ldd "$(command -v afpfsd)" | grep -q libgcrypt
+}
+
+install_base() {
+    local repo="" deb="" start=yes
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --repo) repo="$2"; shift 2 ;;
+            --afpfs-deb) deb="$2"; shift 2 ;;
+            --no-start) start=no; shift ;;
+            *) die "option inconnue : $1" ;;
+        esac
+    done
+    [ -n "$repo" ] || repo="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+    [ -f "$repo/scripts/timecapsule-lib.sh" ] || die "dépôt introuvable : $repo"
+
+    step "Installation des paquets"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -q >/dev/null
+    apt-get install -y -q samba smbclient avahi-daemon avahi-utils psmisc procps util-linux \
+        iproute2 iputils-ping python3 logrotate perl >/dev/null
+    apt-get install -y -q fuse3 >/dev/null 2>&1 || apt-get install -y -q fuse >/dev/null
+    command -v systemd-creds >/dev/null || die "systemd-creds absent (systemd >= 250 requis)"
+    ok "Paquets installés"
+
+    if grep -q '^#user_allow_other' /etc/fuse.conf 2>/dev/null; then
+        sed -i 's/^#user_allow_other/user_allow_other/' /etc/fuse.conf
+    elif ! grep -q '^user_allow_other' /etc/fuse.conf 2>/dev/null; then
+        echo "user_allow_other" >> /etc/fuse.conf
+    fi
+
+    step "Installation des scripts et des services"
+    install -d -m 755 "$LIB_DIR" "$SHARE_DIR" "$SHARE_DIR/web"
+    install -m 755 "$repo/scripts/timecapsule-lib.sh" "$LIB_DIR/timecapsule-lib.sh"
+    install -m 755 "$repo/scripts/timecapsule-mount.sh" "$repo/scripts/timecapsule-keepalive.sh" \
+        "$repo/scripts/timecapsule-watchdog.sh" "$repo/scripts/timecapsule-ctl" \
+        "$repo/scripts/timecapsule-dsi-probe" "$repo/scripts/timecapsule-disktest" \
+        "$repo/scripts/timecapsule-setup" /usr/local/bin/
+    ln -sf /usr/local/bin/timecapsule-ctl /usr/local/bin/tc-ctl
+    install -m 644 "$repo/configs/timecapsule.conf.template" "$repo/configs/smb-global.conf.template" \
+        "$repo/configs/smb-share.conf.template" "$SHARE_DIR/"
+    install -m 755 "$repo/web/timecapsule-web" /usr/local/bin/timecapsule-web
+    install -m 644 "$repo/web/index.html" "$SHARE_DIR/web/index.html"
+    git -C "$repo" describe --tags --always 2>/dev/null > "$SHARE_DIR/VERSION" || echo dev > "$SHARE_DIR/VERSION"
+
+    install -d -m 700 "$CONF_DIR" /var/log/timecapsule /var/log/timecapsule/incidents /var/lib/timecapsule
+    install -d /etc/systemd/journald.conf.d /var/log/journal
+    install -m 644 "$repo/configs/journald-persistent.conf" /etc/systemd/journald.conf.d/timecapsule.conf
+    install -m 644 "$repo/configs/timecapsule.logrotate" /etc/logrotate.d/timecapsule
+    install -m 644 "$repo/configs/timecapsule-tmpfiles.conf" /etc/tmpfiles.d/timecapsule.conf
+    install -m 644 "$repo/configs/timecapsule-mount.service" "$repo/configs/timecapsule-keepalive.service" \
+        "$repo/configs/timecapsule-keepalive.timer" "$repo/configs/timecapsule-watchdog.service" \
+        "$repo/configs/timecapsule-watchdog.timer" "$repo/configs/timecapsule-web.service" /etc/systemd/system/
+    install -d /etc/systemd/system/smbd.service.d
+    install -m 644 "$repo/configs/smbd-override.conf" /etc/systemd/system/smbd.service.d/timecapsule.conf
+    install -m 644 "$repo/configs/99-timecapsule-keepalive.conf" /etc/sysctl.d/99-timecapsule-keepalive.conf
+    install -m 644 "$repo/configs/avahi-timecapsule.service" /etc/avahi/services/timecapsule.service
+    # Port de la page web : 80 s'il est libre (http://<nom>.local), sinon 8080 (Pi-hole occupe souvent le 80)
+    # TC_WEB_PORT dans l'environnement l'impose (image : 80).
+    if [ -n "${TC_WEB_PORT:-}" ]; then
+        printf 'TC_WEB_PORT=%s\n' "$TC_WEB_PORT" > "$CONF_DIR/web.conf"
+    elif [ ! -f "$CONF_DIR/web.conf" ]; then
+        local port=80
+        ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE '[:.]80$' && port=8080
+        printf 'TC_WEB_PORT=%s\n' "$port" > "$CONF_DIR/web.conf"
+    fi
+    # shellcheck disable=SC1091
+    . "$CONF_DIR/web.conf"
+    render "$(cat "$repo/configs/avahi-timecapsule-web.service")" WEB_PORT "$TC_WEB_PORT" \
+        > /etc/avahi/services/timecapsule-web.service
+    # --no-start : construction d'image (chroot) ou installateur qui démarre lui-même. On ne touche
+    # alors ni au noyau de la machine hôte (sysctl) ni à un systemd qui ne tourne peut-être pas.
+    if [ "$start" = yes ]; then
+        sysctl --system >/dev/null 2>&1 || true
+        systemctl daemon-reload
+        systemctl restart systemd-journald 2>/dev/null || true
+    else
+        systemctl daemon-reload 2>/dev/null || true
+    fi
+    ok "Scripts et services installés"
+
+    step "Client AFP (afpfs-ng)"
+    if [ -n "$deb" ]; then
+        apt-get install -y -q "$deb" >/dev/null
+    elif ! afpfs_ok; then
+        echo "Compilation d'afpfs-ng (2 à 10 min sur un Pi)..."
+        deb="$(bash "$repo/tools/build-afpfs-ng.sh" /var/cache/timecapsule | tail -n1)"
+        apt-get install -y -q "$deb" >/dev/null
+    fi
+    ldconfig
+    afpfs_ok || die "afpfs-ng n'a pas les correctifs attendus"
+    ok "afpfs-ng prêt"
+
+    systemctl enable avahi-daemon timecapsule-web.service >/dev/null 2>&1
+    if [ "$start" = yes ]; then
+        systemctl restart avahi-daemon || true
+        systemctl restart timecapsule-web.service || true
+    fi
+    ok "Page web sur le port $TC_WEB_PORT"
+}
+
+# ---------------------------------------------------------------- configure
+smb_conf_include() {
+    local smb=/etc/samba/smb.conf
+    [ -f "$smb.pre-timecapsule" ] || cp "$smb" "$smb.pre-timecapsule"
+    # migration de l'ancien guide : bloc [TimeMachine] et options collés à la main dans smb.conf
+    if ! grep -q 'timecapsule-share.conf' "$smb" && grep -q '^\[TimeMachine\]' "$smb"; then
+        perl -0pi -e 's/^\[TimeMachine\].*?(?=^\[|\z)//ms' "$smb"
+        perl -ni -e 'print unless /^\s*(smbd:backgroundqueue|netbios name|server string|socket options|min protocol|kernel oplocks|kernel share modes)\s*=/' "$smb"
+    fi
+    grep -q 'timecapsule-global.conf' "$smb" || \
+        perl -0pi -e 's/^\[global\]/[global]\n   include = \/etc\/samba\/timecapsule-global.conf/m' "$smb"
+    grep -q 'timecapsule-share.conf' "$smb" || printf '\ninclude = /etc/samba/timecapsule-share.conf\n' >> "$smb"
+    grep -q 'timecapsule-global.conf' "$smb" || die "[global] introuvable dans $smb"
+}
+
+configure() {
+    local ip="" volume="" cuser="" suser="$DEFAULT_SMB_USER" max="" ephemeral=no stdin=no
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --ip) ip="$2"; shift 2 ;;
+            --volume) volume="$2"; shift 2 ;;
+            --capsule-user) cuser="$2"; shift 2 ;;
+            --smb-user) suser="$2"; shift 2 ;;
+            --max-size) max="$2"; shift 2 ;;
+            --ephemeral) ephemeral=yes; shift ;;
+            --secrets-stdin) stdin=yes; shift ;;
+            *) die "option inconnue : $1" ;;
+        esac
+    done
+    [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "adresse IP invalide : $ip"
+    [[ "$volume" =~ ^[A-Za-z0-9._-]+$ ]] || die "nom de volume invalide (sans espaces) : $volume"
+    [[ "$suser" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "nom d'utilisateur Samba invalide : $suser"
+    [ -z "$max" ] || [[ "$max" =~ ^[0-9]+[GT]$ ]] || die "taille maximale invalide (ex : 1500G) : $max"
+    [ -f "$SHARE_DIR/smb-share.conf.template" ] || die "lancez d'abord : timecapsule-setup install-base"
+
+    local cpw="" spw=""
+    if [ "$stdin" = yes ]; then
+        IFS= read -r cpw || true
+        IFS= read -r spw || true
+        [ -n "$cpw" ] || die "mot de passe de la capsule vide"
+        [ -n "$spw" ] || die "mot de passe Samba vide"
+    fi
+
+    step "Test de la Time Capsule ($ip)"
+    local probe
+    probe="$(/usr/local/bin/timecapsule-dsi-probe "$ip" 5 2>&1)" || die "la capsule ne répond pas sur $ip:548 ($probe)"
+    ok "Capsule joignable : $probe"
+
+    step "Enregistrement de la configuration"
+    render "$(cat "$SHARE_DIR/timecapsule.conf.template")" \
+        CAPSULE_IP "$ip" VOLUME_NAME "$volume" CAPSULE_USER "$(printf '%q' "$cuser")" > "$CONF_DIR/timecapsule.conf"
+    chmod 600 "$CONF_DIR/timecapsule.conf"
+    ok "Configuration enregistrée"
+
+    step "Mot de passe de la capsule (chiffré par systemd)"
+    local mode=()
+    [ "$ephemeral" = yes ] && mode=(--ephemeral)
+    if [ "$stdin" = yes ]; then
+        printf '%s\n%s\n' "$cpw" "$cpw" | /usr/local/bin/timecapsule-ctl set-password "${mode[@]}" >/dev/null \
+            || die "impossible d'enregistrer le mot de passe de la capsule"
+    else
+        /usr/local/bin/timecapsule-ctl set-password "${mode[@]}" || die "mot de passe de la capsule non enregistré"
+    fi
+    cpw=""
+    ok "Mot de passe de la capsule enregistré"
+
+    step "Partage Samba pour Time Machine"
+    if ! id "$suser" >/dev/null 2>&1; then
+        useradd --system --no-create-home --shell /usr/sbin/nologin "$suser"
+        ok "Compte « $suser » créé (sans accès au Pi, seulement au partage)"
+    fi
+    local netbios max_line=""
+    netbios="$(hostname -s | cut -c1-15)"
+    [ -n "$max" ] && max_line="fruit:time machine max size = $max"
+    render "$(cat "$SHARE_DIR/smb-global.conf.template")" NETBIOS_NAME "$netbios" > /etc/samba/timecapsule-global.conf
+    render "$(cat "$SHARE_DIR/smb-share.conf.template")" SMB_USER "$suser" MAX_SIZE_LINE "$max_line" \
+        > /etc/samba/timecapsule-share.conf
+    smb_conf_include
+    testparm -s >/dev/null 2>&1 || die "configuration Samba invalide (testparm)"
+    if [ "$stdin" = yes ]; then
+        printf '%s\n%s\n' "$spw" "$spw" | smbpasswd -s -a "$suser" >/dev/null || die "smbpasswd a échoué"
+    elif pdbedit -L 2>/dev/null | grep -q "^$suser:"; then
+        read -r -p "L'utilisateur Samba '$suser' existe déjà. Changer son mot de passe ? [o/N] : " a
+        if [[ "${a:-n}" =~ ^[oOyY]$ ]]; then smbpasswd -a "$suser"; fi
+    else
+        echo "Choisissez le mot de passe Samba (celui que vous taperez sur le Mac) :"
+        smbpasswd -a "$suser"
+    fi
+    spw=""
+    printf 'SMB_USER=%s\n' "$suser" > "$CONF_DIR/smb-user"
+    ok "Samba configuré (utilisateur « $suser »)"
+
+    step "Montage de la Time Capsule"
+    systemctl enable timecapsule-mount.service smbd avahi-daemon timecapsule-keepalive.timer \
+        timecapsule-watchdog.timer >/dev/null 2>&1
+    systemctl restart avahi-daemon || true
+    local mounted=no
+    systemctl restart timecapsule-mount.service && mounted=yes
+    if [ $mounted = no ]; then
+        # Nom de disque inexact (la casse compte) : la capsule donne la liste, on corrige et on réessaie
+        local avail fixed
+        avail="$(grep 'event=afp_client_output' /var/log/timecapsule/events.log 2>/dev/null | tail -n1 \
+            | sed -n 's/.*Choose from: \(.*\)"$/\1/p' | sed 's/ *$//')"
+        if [ -n "$avail" ]; then
+            fixed="$(printf '%s\n' "$avail" | tr ',' '\n' | sed 's/^ *//' | awk -v v="$volume" 'tolower($0)==tolower(v)')"
+            [ -z "$fixed" ] && [ "$(printf '%s\n' "$avail" | tr ',' '\n' | grep -c .)" = 1 ] && fixed="$(printf '%s' "$avail" | sed 's/^ *//')"
+            if [ -n "$fixed" ] && [[ "$fixed" =~ ^[A-Za-z0-9._-]+$ ]]; then
+                warn "Disque « $volume » introuvable, la capsule propose « $fixed » : on l'utilise"
+                sed -i "s/^VOLUME_NAME=.*/VOLUME_NAME=$fixed/" "$CONF_DIR/timecapsule.conf"
+                systemctl restart timecapsule-mount.service && mounted=yes
+            else
+                warn "Disques disponibles sur la capsule : $avail (renommez-les sans espaces dans Utilitaire AirPort)"
+            fi
+        fi
+    fi
+    if [ $mounted = yes ]; then
+        systemctl restart smbd
+        systemctl start timecapsule-keepalive.timer timecapsule-watchdog.timer
+        systemctl start timecapsule-keepalive.service || true
+        ok "Capsule montée, partage « TimeMachine » disponible sur $netbios.local"
+    else
+        systemctl start timecapsule-keepalive.timer timecapsule-watchdog.timer
+        die "le montage a échoué : vérifiez le mot de passe et le nom du volume"
+    fi
+    touch "$CONF_DIR/configured"
+}
+
+case "${1:-}" in
+    install-base) shift; install_base "$@" ;;
+    configure)    shift; configure "$@" ;;
+    is-configured) [ -f "$CONF_DIR/configured" ] || [ -s "$CONF_DIR/timecapsule.conf" ] ;;
+    *) sed -n '2,20p' "$0"; exit 2 ;;
+esac
