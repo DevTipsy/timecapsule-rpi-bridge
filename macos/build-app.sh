@@ -1,5 +1,6 @@
 #!/bin/bash
-# Construit « Pont Time Capsule.app » (Apple Silicon + Intel) et un zip prêt à distribuer.
+# Construit « Pont_Time_Capsule.app » (Apple Silicon + Intel), le .dmg à glisser dans Applications
+# et le zip qui le contient (installers/Pont_Time_Capsule_macOS.zip, lien direct du README).
 # Usage : bash macos/build-app.sh [dossier_de_sortie]
 #
 # Sans compte développeur Apple, l'app est signée « ad hoc » : au premier lancement sur
@@ -11,7 +12,9 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="$(cd "$DIR/.." && pwd)/dist"
 [ $# -gt 0 ] && OUT="$1"
 mkdir -p "$OUT" && OUT="$(cd "$OUT" && pwd)"   # chemin absolu : on change de dossier plus bas
-NAME="Pont Time Capsule"
+NAME="Pont_Time_Capsule"          # nom de fichier : pas d'espaces (GitHub les change en points)
+DISPLAY_NAME="Pont Time Capsule"  # nom affiché dans le menu et les notifications
+REPO="$(cd "$DIR/.." && pwd)"
 EXE=TimeCapsuleBridge
 VERSION="$(git -C "$DIR" describe --tags --always 2>/dev/null | sed 's/^v//' || echo 0.0.0)"
 SHORT="$(printf '%s' "$VERSION" | grep -oE '^[0-9]+(\.[0-9]+){0,2}' || echo 0.0.0)"
@@ -30,8 +33,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>$NAME</string>
-    <key>CFBundleDisplayName</key><string>$NAME</string>
+    <key>CFBundleName</key><string>$DISPLAY_NAME</string>
+    <key>CFBundleDisplayName</key><string>$DISPLAY_NAME</string>
     <key>CFBundleIdentifier</key><string>io.github.devtipsy.timecapsule-bridge</string>
     <key>CFBundleExecutable</key><string>$EXE</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -50,8 +53,22 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+# L'installateur du Pi voyage dans l'app : menu « Installer sur un Raspberry Pi… »
+PI="$APP/Contents/Resources/PiInstaller"
+mkdir -p "$PI/payload"
+(cd "$REPO" && COPYFILE_DISABLE=1 tar --exclude='.DS_Store' -cf - install.sh scripts configs web tools/build-afpfs-ng.sh) | tar -xf - -C "$PI/payload"
+install -m 755 "$REPO/installers/macos/Installer-macOS.command" "$PI/Installer-macOS.command"
+
 codesign --force --options runtime --timestamp=none --sign "${SIGN_IDENTITY:--}" "$APP"
 codesign --verify --strict "$APP"
-(cd "$OUT" && rm -f "$NAME.zip" && ditto -c -k --keepParent "$NAME.app" "$NAME.zip")
+# .dmg : l'app + un raccourci vers Applications, puis un zip qui le contient
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+rm -f "$OUT/$NAME.dmg" "$OUT/${NAME}_macOS.zip"
+hdiutil create -quiet -volname "$DISPLAY_NAME" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$OUT/$NAME.dmg"
+(cd "$OUT" && zip -X -q "${NAME}_macOS.zip" "$NAME.dmg")
 echo "APP_READY $APP"
-echo "ZIP_READY $OUT/$NAME.zip"
+echo "DMG_READY $OUT/$NAME.dmg"
+echo "ZIP_READY $OUT/${NAME}_macOS.zip"

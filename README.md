@@ -24,9 +24,9 @@ Téléchargez l'image sur la page [Releases](https://github.com/DevTipsy/timecap
 
 Depuis un Mac (ou un iPhone, un PC) du même réseau. Un assistant en 3 étapes trouve la Time Capsule tout seul, demande son mot de passe et la connecte. Ensuite un tableau de bord montre l'état de la capsule, les sauvegardes, la température du Pi, et propose *Remonter*, *Redémarrer Samba* et un *Test du disque* en lecture seule.
 
-**3. Optional Mac app / App Mac facultative.** `Pont Time Capsule.app` (Releases) sits in the menu bar, finds the Pi by itself, opens the dashboard in a window, and sends a notification if the capsule stops answering for more than 5 minutes. Unsigned: right-click › Open the first time.
+**3. Mac app / App Mac : [Pont_Time_Capsule_macOS.zip](https://github.com/DevTipsy/timecapsule-rpi-bridge/raw/main/installers/Pont_Time_Capsule_macOS.zip)** (unzip, open the `.dmg`, drag the app to Applications). It also installs the bridge on a Pi you already have (*Install on a Raspberry Pi…*), sits in the menu bar, finds the Pi by itself, opens the dashboard in a window, and sends a notification if the capsule stops answering for more than 5 minutes. Unsigned: right-click › Open the first time.
 
-`Pont Time Capsule.app` se met dans la barre des menus, trouve le Pi toute seule, ouvre le tableau de bord dans une fenêtre et envoie une notification si la capsule ne répond plus pendant plus de 5 minutes. Non signée : clic droit › Ouvrir la première fois.
+Décompressez, ouvrez le `.dmg` et glissez l'app dans Applications. Elle sait aussi installer le pont sur un Pi que vous avez déjà (*Installer sur un Raspberry Pi…*), se met dans la barre des menus, trouve le Pi toute seule, ouvre le tableau de bord dans une fenêtre et envoie une notification si la capsule ne répond plus pendant plus de 5 minutes. Non signée : clic droit › Ouvrir la première fois, puis autorisez l'accès au réseau local.
 
 Already have a Pi with Raspberry Pi OS? Use the installer below: it sets up the same web page (on port 8080 if port 80 is taken, e.g. by Pi-hole).
 
@@ -40,7 +40,8 @@ Pas de ligne de commande : téléchargez le zip de votre ordinateur, décompress
 
 | Your computer / Votre ordinateur | Download / Téléchargement | Then / Ensuite |
 |---|---|---|
-| **Mac** | [TimeCapsule-Bridge-macOS.zip](https://github.com/DevTipsy/timecapsule-rpi-bridge/raw/main/installers/TimeCapsule-Bridge-macOS.zip) | Unzip, double-click `Installer-macOS.command` |
+| **Mac** (app) | [Pont_Time_Capsule_macOS.zip](https://github.com/DevTipsy/timecapsule-rpi-bridge/raw/main/installers/Pont_Time_Capsule_macOS.zip) | Unzip, open the `.dmg`, drag the app to Applications, then *Install on a Raspberry Pi…* |
+| **Mac** (script) | [TimeCapsule-Bridge-macOS.zip](https://github.com/DevTipsy/timecapsule-rpi-bridge/raw/main/installers/TimeCapsule-Bridge-macOS.zip) | Unzip, double-click `Installer-macOS.command` |
 | **Windows 10 / 11** | [TimeCapsule-Bridge-Windows.zip](https://github.com/DevTipsy/timecapsule-rpi-bridge/raw/main/installers/TimeCapsule-Bridge-Windows.zip) | Right-click › Extract All, double-click `Installer-Windows.bat` |
 
 Before you start / Avant de commencer:

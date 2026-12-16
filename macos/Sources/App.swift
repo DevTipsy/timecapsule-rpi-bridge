@@ -40,6 +40,9 @@ struct MenuContent: View {
         }
         Button("Rechercher le Pi à nouveau") { model.search() }
         Divider()
+        Button("Installer sur un Raspberry Pi…") { PiSetup.runInstaller() }
+        Button("Télécharger l'image pour carte SD…") { PiSetup.openImageDownload() }
+        Divider()
         Button("Quitter") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
     }
@@ -65,6 +68,14 @@ struct DashboardView: View {
                         .onSubmit { model.setManual(manual) }
                     Button("Ouvrir") { model.setManual(manual) }
                 }
+                Divider().frame(width: 360)
+                Text("Pas encore de Pi prêt ?").font(.headline)
+                HStack(spacing: 12) {
+                    Button("Télécharger l'image pour carte SD") { PiSetup.openImageDownload() }
+                    Button("Installer sur mon Raspberry Pi…") { PiSetup.runInstaller() }
+                }
+                Text("Image : flashez-la avec Raspberry Pi Imager, puis le Pi apparaît ici tout seul.\nInstallation : pour un Pi qui a déjà Raspberry Pi OS et SSH.")
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             .padding(40)
         }
@@ -83,5 +94,22 @@ struct WebView: NSViewRepresentable {
 
     func updateNSView(_ v: WKWebView, context: Context) {
         if v.url?.host != url.host || v.url?.port != url.port { v.load(URLRequest(url: url)) }
+    }
+}
+
+/// Mise en place du Pi depuis l'app : l'installateur du projet est rangé dans l'app.
+enum PiSetup {
+    static let releases = URL(string: "https://github.com/DevTipsy/timecapsule-rpi-bridge/releases/latest")!
+
+    static func openImageDownload() { NSWorkspace.shared.open(releases) }
+
+    /// Ouvre l'installateur dans Terminal : il copie le projet sur le Pi par SSH et lance l'installation.
+    /// Les mots de passe sont tapés dans Terminal et demandés par le Pi : l'app ne les voit jamais.
+    static func runInstaller() {
+        guard let script = Bundle.main.url(forResource: "Installer-macOS", withExtension: "command",
+                                           subdirectory: "PiInstaller"),
+              let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
+        else { return }
+        NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
     }
 }
